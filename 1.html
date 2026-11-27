@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solar Yield Calculator | RVCE DTL (CS238DL)</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-content">
+      <div>
+        <h1>Solar Yield Calculator</h1>
+        <p class="subtitle">Applied Design Thinking Lab (CS238DL) • RV College of Engineering</p>
+      </div>
+      <button id="copySummaryBtn" class="btn-secondary">Copy Summary to Share</button>
+    </div>
+  </header>
+
+  <main class="container main-grid">
+    <!-- Left Column: 4 Simple Inputs -->
+    <section class="card inputs-card">
+      <h2>1. Enter Your Rooftop & Bill Details</h2>
+      <p class="helper-intro">Adjust the 4 sliders below — results update instantly.</p>
+
+      <!-- Input 1: Panel Area -->
+      <div class="input-group">
+        <div class="label-row">
+          <label for="panelArea">Roof Panel Area (m²)</label>
+          <span class="value-badge"><span id="areaVal">20</span> m²</span>
+        </div>
+        <input type="range" id="panelArea" min="5" max="100" step="1" value="20" />
+        <small class="hint" id="areaHint">≈ 10 panels (400W each) • 4.0 kW system</small>
+      </div>
+
+      <!-- Input 2: Panel Efficiency -->
+      <div class="input-group">
+        <div class="label-row">
+          <label for="efficiency">Panel Efficiency (%)</label>
+          <span class="value-badge"><span id="effVal">20</span>%</span>
+        </div>
+        <input type="range" id="efficiency" min="14" max="24" step="0.5" value="20" />
+        <div class="preset-row">
+          <button type="button" class="chip" data-eff="18">Standard (18%)</button>
+          <button type="button" class="chip active" data-eff="20">Mono PERC (20%)</button>
+          <button type="button" class="chip" data-eff="22">High-Eff (22%)</button>
+        </div>
+      </div>
+
+      <!-- Input 3: Sunlight Hours + Weather -->
+      <div class="input-group">
+        <div class="label-row">
+          <label for="sunHours">Peak Sun Hours / Day</label>
+          <span class="value-badge"><span id="sunVal">5.2</span> hrs</span>
+        </div>
+        <input type="range" id="sunHours" min="2.0" max="7.5" step="0.1" value="5.2" />
+        <div class="preset-row">
+          <button type="button" class="weather-btn active" data-factor="1.0">☀️ Sunny (100%)</button>
+          <button type="button" class="weather-btn" data-factor="0.75">⛅ Cloudy (75%)</button>
+          <button type="button" class="weather-btn" data-factor="0.50">🌧️ Monsoon (50%)</button>
+        </div>
+      </div>
+
+      <!-- Input 4: Household Monthly Consumption -->
+      <div class="input-group">
+        <div class="label-row">
+          <label for="consumption">Monthly Electricity Use (kWh)</label>
+          <span class="value-badge"><span id="consVal">450</span> kWh</span>
+        </div>
+        <input type="range" id="consumption" min="100" max="1500" step="10" value="450" />
+        <small class="hint" id="billHint">Estimated monthly bill: ₹3,150 (@ ₹7/unit)</small>
+      </div>
+    </section>
+
+    <!-- Right Column: Results & Visual Graphs -->
+    <section class="results-col">
+      <!-- Plain-Language Coverage Verdict -->
+      <div class="card verdict-card">
+        <div class="verdict-top">
+          <div>
+            <span class="eyebrow">Share of Household Demand Covered</span>
+            <h2 id="coverageHeadline">100% of Your Electricity Bill Covered!</h2>
+          </div>
+          <div class="big-percent" id="coveragePercent">100%</div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="coverageBar"></div>
+        </div>
+        <p id="verdictSubtext" class="verdict-note">
+          Your solar setup produces more energy than your household consumes each month.
+        </p>
+      </div>
+
+      <!-- 4 Key Metric Cards -->
+      <div class="metrics-grid">
+        <div class="card metric">
+          <span class="metric-label">Daily Generation</span>
+          <strong class="metric-num" id="dailyKwh">17.68 kWh</strong>
+          <small>Units produced per day</small>
+        </div>
+        <div class="card metric">
+          <span class="metric-label">Yearly Generation</span>
+          <strong class="metric-num" id="yearlyKwh">6,453 kWh</strong>
+          <small>Total annual clean energy</small>
+        </div>
+        <div class="card metric">
+          <span class="metric-label">Est. Yearly Savings</span>
+          <strong class="metric-num green" id="yearlySavings">₹37,800</strong>
+          <small id="monthlySavingsSub">₹3,150 saved / month</small>
+        </div>
+        <div class="card metric">
+          <span class="metric-label">CO₂ Avoided / Year</span>
+          <strong class="metric-num teal" id="co2Avoided">5,292 kg</strong>
+          <small id="treesSub">≈ 240 trees planted</small>
+        </div>
+      </div>
+
+      <!-- Charts -->
+      <div class="charts-grid">
+        <div class="card chart-card">
+          <h3>Monthly Demand vs. Solar Generation (kWh)</h3>
+          <canvas id="comparisonChart"></canvas>
+        </div>
+        <div class="card chart-card">
+          <h3>Seasonal Monthly Generation Projection (kWh)</h3>
+          <canvas id="seasonalChart"></canvas>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>

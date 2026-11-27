@@ -1,0 +1,49 @@
+
+--- GRIDWISE AI DIAGNOSTIC REPORT ---
+📍 Location: Academic_Block | 🕒 Timestamp: 2025-05-19 05:00:00
+⚠️ Severity: CRITICAL (+19.36 kWh waste detected)
+
+1. DIAGNOSIS:
+   Unscheduled overnight energy draw detected in Academic_Block. Consumption is 45.9% above baseline, indicating central AC units or high-power laboratory/facility equipment were left running outside operational hours.
+
+2. ESTIMATED FINANCIAL & ENERGY IMPACT:
+   - Excess Energy Wasted: 19.36 kWh
+   - Estimated Single-Event Cost Impact: $2.9 USD
+
+3. RECOMMENDED ACTION:
+   Dispatch overnight campus security or automated BMS control to verify and switch off sub-breakers in Academic_Block.
+-------------------------------------
+
+
+
+--- GRIDWISE AI DIAGNOSTIC REPORT ---
+📍 Location: Academic_Block | 🕒 Timestamp: 2025-05-29 01:00:00
+⚠️ Severity: CRITICAL (+34.76 kWh waste detected)
+
+1. DIAGNOSIS:
+   Unscheduled overnight energy draw detected in Academic_Block. Consumption is 112.9% above baseline, indicating central AC units or high-power laboratory/facility equipment were left running outside operational hours.
+
+2. ESTIMATED FINANCIAL & ENERGY IMPACT:
+   - Excess Energy Wasted: 34.76 kWh
+   - Estimated Single-Event Cost Impact: $5.21 USD
+
+3. RECOMMENDED ACTION:
+   Dispatch overnight campus security or automated BMS control to verify and switch off sub-breakers in Academic_Block.
+-------------------------------------
+
+
+
+--- GRIDWISE AI DIAGNOSTIC REPORT ---
+📍 Location: Academic_Block | 🕒 Timestamp: 2025-05-20 05:00:00
+⚠️ Severity: CRITICAL (+24.37 kWh waste detected)
+
+1. DIAGNOSIS:
+   Unscheduled overnight energy draw detected in Academic_Block. Consumption is 58.8% above baseline, indicating central AC units or high-power laboratory/facility equipment were left running outside operational hours.
+
+2. ESTIMATED FINANCIAL & ENERGY IMPACT:
+   - Excess Energy Wasted: 24.37 kWh
+   - Estimated Single-Event Cost Impact: $3.66 USD
+
+3. RECOMMENDED ACTION:
+   Dispatch overnight campus security or automated BMS control to verify and switch off sub-breakers in Academic_Block.
+-------------------------------------
