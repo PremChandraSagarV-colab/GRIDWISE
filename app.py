@@ -1,10 +1,8 @@
 import streamlit as st
 import pandas as pd
-import numpy as np
-import altair as alt
 import requests
 import time
-from datetime import datetime, timedelta
+from grid_data import get_live_grid_data, NPP_DASHBOARD_URL, read_iblend_csv
 
 st.set_page_config(
     page_title="GridWise - Intelligent Energy Management",
@@ -12,7 +10,7 @@ st.set_page_config(
     layout="wide"
 )
 
-# Utility tariff rate in INR per kWh & Emission Factor
+# Illustrative demo assumptions only; replace before reporting real costs or emissions
 TARIFF_INR_PER_KWH = 12.0
 CO2_KG_PER_KWH = 0.82
 
@@ -26,6 +24,44 @@ def load_data():
     return df
 
 df = load_data()
+
+@st.cache_data(ttl=120, show_spinner=False)
+def cached_grid_data():
+    return get_live_grid_data()
+
+
+def render_grid_context():
+    st.subheader("India grid context · live public feed")
+    st.caption("National Power Portal readings are all-India demand and generation in MW. They are not RVCE or building-meter readings.")
+    if st.button("↻ Refresh India grid feed"):
+        cached_grid_data.clear()
+    try:
+        demand, generation = cached_grid_data()
+    except Exception:
+        st.info("The public grid feed is temporarily unavailable. The campus demonstration remains usable.")
+        st.markdown(f"Source: [National Power Portal · Real Time Data (MERIT India)]({NPP_DASHBOARD_URL})")
+        return
+
+    latest = demand.iloc[-1]
+    age_minutes = max(0, int((pd.Timestamp.now(tz="Asia/Kolkata") - latest["timestamp"]).total_seconds() // 60))
+    demand_col, age_col = st.columns(2)
+    demand_col.metric("All-India demand met", f"{latest['value_mw']:,.0f} MW")
+    age_col.metric("Feed updated", f"{age_minutes} min ago", help=f"Portal timestamp: {latest['timestamp']:%d %b %Y, %H:%M IST}")
+
+    left, right = st.columns(2)
+    demand_view = demand.tail(600).set_index("timestamp")[["value_mw"]].rename(columns={"value_mw": "Demand met (MW)"})
+    left.caption("Recent national demand")
+    left.line_chart(demand_view, height=250)
+
+    generation_view = generation.pivot_table(
+        index="timestamp", columns="name_of_data", values="value_mw", aggfunc="last"
+    ).tail(240)
+    right.caption("Recent generation by source")
+    if not generation_view.empty:
+        right.area_chart(generation_view, height=250)
+    st.markdown(f"Source: [National Power Portal · Real Time Data (MERIT India)]({NPP_DASHBOARD_URL})")
+    if age_minutes > 60:
+        st.warning("The portal's latest reading is over an hour old. Treat this feed as delayed until it updates.")
 
 # ---------------------------------------------------------
 # Custom Visual Styling (Dark Theme & Floating AI Icon)
@@ -77,7 +113,7 @@ div[data-testid="stPopover"] > button svg {
 """, unsafe_allow_html=True)
 
 # ---------------------------------------------------------
-# Smart Hybrid AI Engine (Live Dataset + Conversational Memory)
+# Explanation layer for the synthetic campus demonstration
 # ---------------------------------------------------------
 def query_huggingface(prompt_text):
     hf_token = st.session_state.get("hf_token", "").strip()
@@ -92,11 +128,10 @@ def query_huggingface(prompt_text):
             "Content-Type": "application/json"
         }
         system_instructions = (
-            f"You are GridWise AI, an expert energy analytics assistant. "
-            f"Monitored zones: {list(df['zone'].unique())}. "
-            f"Total anomalies: {total_events}, total financial waste: ₹{total_cost_inr:,.2f} INR (at ₹12/kWh). "
-            f"LSTM forecasting MAPE: 10.38% overall (Hostel A: 7.68%, Hostel B: 7.41%, Library: 9.56%, Academic Block: 16.93%). "
-            f"Be concise, natural, and insightful."
+            "You are GridWise AI. All campus readings and injected labels in the app are synthetic demo data. "
+            "The separate public National Power Portal panel is all-India grid data in MW, not campus telemetry. "
+            "Do not claim a verified campus diagnosis, real savings, or validated forecast accuracy. "
+            "Keep explanations concise and state these limits when relevant."
         )
         payload = {
             "inputs": f"<s>[INST] {system_instructions}\n\nUser: {prompt_text} [/INST]",
@@ -118,118 +153,36 @@ def query_huggingface(prompt_text):
 
 def smart_local_assistant(prompt):
     p = prompt.strip().lower()
-    if "chat_topic" not in st.session_state:
-        st.session_state.chat_topic = "overview"
+    zones = ", ".join(df["zone"].dropna().unique())
 
-    # Pre-calculate live dataset statistics
-    total_kwh = df["actual_kwh"].sum()
-    total_events = int(df["flagged_anomaly"].sum())
-    waste_df = df[df["flagged_anomaly"] == 1]
-    total_waste_kwh = waste_df["residual_error"].sum()
-    total_cost_inr = total_waste_kwh * TARIFF_INR_PER_KWH
-    total_co2 = total_waste_kwh * CO2_KG_PER_KWH
-
-    # Zone-by-zone breakdown
-    zone_waste = waste_df.groupby("zone")["residual_error"].sum().sort_values(ascending=False)
-    worst_zone = zone_waste.index[0]
-    worst_zone_cost = zone_waste.iloc[0] * TARIFF_INR_PER_KWH
-
-    # 1. Greetings & Small Talk
-    if p in ["hi", "hello", "hey", "hi there", "hello!", "yo"]:
-        return "Hey! 👋 I'm GridWise AI. Ask me for a **project briefing**, **worst-performing zone**, **financial waste breakdown**, **model accuracy**, or **live simulation status**!"
-    if "how are you" in p:
-        return "Running smoothly at 100% uptime! Ready to analyze campus energy consumption or anomalies whenever you are."
-    if p in ["bye", "goodbye", "see you", "exit"]:
-        return "Goodbye! Best of luck with your GridWise presentation! ⚡"
-    if "thank" in p:
-        return "You're welcome! Let me know if you want to dive deeper into any zone or metric."
-
-    # 2. Follow-up handling ("and?", "more", "elaborate", "what else")
-    if p in ["and?", "and", "more", "tell me more", "what else", "what else?", "details", "elaborate", "continue"]:
-        topic = st.session_state.chat_topic
-        if topic == "brief":
-            st.session_state.chat_topic = "zones"
-            return (
-                f"**Diving deeper into the numbers:**\n\n"
-                f"• **Highest Waste Zone:** `{worst_zone}` is the biggest contributor, losing **₹{worst_zone_cost:,.2f} INR** across unscheduled draws.\n"
-                f"• **Environmental Impact:** Total excess draw ({total_waste_kwh:,.1f} kWh) generated **{total_co2:,.1f} kg of avoidable CO₂**.\n"
-                f"• **Live Action:** You can switch to Tab 3 to simulate an overnight HVAC fault and test BMS auto-shutoff!"
-            )
-        elif topic == "zones":
-            st.session_state.chat_topic = "model"
-            return (
-                f"**Technical Architecture Behind GridWise:**\n\n"
-                f"• **Forecasting Engine:** PyTorch LSTM trained on a 24-hour lookback window achieving **10.38% overall MAPE**.\n"
-                f"• **Detection Logic:** Dynamic residual thresholding ($\\text{{Residual}} > \\text{{Mean}} + k \\cdot \\text{{StdDev}}$) prevents false alarms during normal daytime peaks."
-            )
-        else:
-            st.session_state.chat_topic = "brief"
-            return f"We are also tracking real-time telemetry in **Tab 3**, where faults cost **₹{TARIFF_INR_PER_KWH:.0f}/kWh** until isolated by the BMS shutoff trigger."
-
-    # 3. Project Briefing / Overview
-    if any(w in p for w in ["brief", "summary", "overview", "going on", "about", "status", "explain project"]):
-        st.session_state.chat_topic = "brief"
+    if p in {"hi", "hello", "hey", "hi there", "hello!", "yo"}:
+        return "Hello! Ask about the campus demo, live India-grid context, candidate alerts, or the scenario simulator."
+    if any(word in p for word in ("accuracy", "mape", "model score", "forecast score")):
         return (
-            f"**⚡ GridWise Executive Briefing:**\n\n"
-            f"• **Scope:** Monitoring **{len(df['zone'].unique())} campus zones** ({', '.join(df['zone'].unique())}) across {len(df):,} hourly smart-meter readings.\n"
-            f"• **Consumption & Anomalies:** Total draw is **{total_kwh:,.1f} kWh**, with **{total_events} anomaly events** flagged.\n"
-            f"• **Financial Loss:** Unbudgeted energy spikes caused **{total_waste_kwh:,.1f} kWh** of waste, costing **₹{total_cost_inr:,.2f} INR** (at ₹12/kWh).\n\n"
-            f"*Ask **'and?'** or **'which zone is worst?'** for a deeper breakdown!*"
+            "The saved MAPE values have not been validated with a chronological holdout. "
+            "The current campus series and injected anomalies are synthetic, so no live-campus accuracy is claimed."
         )
-
-    # 4. Worst Zone / Comparison
-    if any(w in p for w in ["worst", "highest", "most", "compare", "zones", "ranking"]):
-        st.session_state.chat_topic = "zones"
-        breakdown = "\n".join([f"• **{z}:** ₹{val * TARIFF_INR_PER_KWH:,.2f} INR ({val:,.1f} kWh waste)" for z, val in zone_waste.items()])
-        return f"**📊 Financial Waste by Campus Zone:**\n\n{breakdown}\n\n`{worst_zone}` requires immediate HVAC/overnight schedule auditing."
-
-    # 5. Specific Zone Queries
-    if "academic" in p:
-        st.session_state.chat_topic = "zones"
-        ac_cost = zone_waste.get("Academic_Block", 0) * TARIFF_INR_PER_KWH
-        return f"**Academic Block** accounts for **₹{ac_cost:,.2f} INR** in excess energy waste—primarily driven by overnight HVAC and lab equipment left running between 00:00 and 05:00 AM."
-    if "hostel" in p:
-        st.session_state.chat_topic = "zones"
-        ha_cost = zone_waste.get("Hostel_A", 0) * TARIFF_INR_PER_KWH
-        hb_cost = zone_waste.get("Hostel_B", 0) * TARIFF_INR_PER_KWH
-        return f"**Hostel A** (₹{ha_cost:,.2f} waste) and **Hostel B** (₹{hb_cost:,.2f} waste) follow predictable morning (7–9 AM) and evening (6–11 PM) residential peaks, achieving ~7.5% LSTM forecasting MAPE."
-    if "library" in p:
-        st.session_state.chat_topic = "zones"
-        lib_cost = zone_waste.get("Library", 0) * TARIFF_INR_PER_KWH
-        return f"**Library** maintains steady daytime climate-control loads with **9.56% forecasting MAPE** and **₹{lib_cost:,.2f} INR** in flagged anomaly waste."
-
-    # 6. Financial / Cost / Carbon Queries
-    if any(w in p for w in ["waste", "cost", "financial", "money", "rupee", "inr", "tariff", "carbon", "co2"]):
-        st.session_state.chat_topic = "brief"
+    if any(word in p for word in ("live", "grid demand", "national demand", "india grid")):
         return (
-            f"**💰 Financial & Carbon Impact:**\n\n"
-            f"• **Tariff Rate:** ₹{TARIFF_INR_PER_KWH:.2f} per kWh\n"
-            f"• **Total Excess Energy:** {total_waste_kwh:,.1f} kWh across {total_events} anomalies\n"
-            f"• **Total Loss:** **₹{total_cost_inr:,.2f} INR**\n"
-            f"• **Avoidable Emissions:** **{total_co2:,.1f} kg CO₂** (at 0.82 kg CO₂/kWh)"
+            "The live panel uses public all-India demand and generation readings from the National Power Portal. "
+            "Those MW values describe the national grid, not a campus meter."
         )
-
-    # 7. Model / Accuracy / Technical Queries
-    if any(w in p for w in ["model", "lstm", "accuracy", "mape", "algorithm", "how does it work", "tech"]):
-        st.session_state.chat_topic = "model"
+    if any(word in p for word in ("simulation", "simulator", "fault", "wave")):
         return (
-            "**🧠 GridWise AI Architecture:**\n\n"
-            "• **Model:** Multi-zone PyTorch LSTM network with a 24-hour sliding lookback window.\n"
-            "• **Accuracy:** **10.38% overall MAPE** (Hostel B: 7.41%, Hostel A: 7.68%, Library: 9.56%, Academic Block: 16.93%).\n"
-            "• **Anomaly Detection:** Flags points where $\\text{Actual} - \\text{Predicted} > \\text{Dynamic Threshold}$."
+            "The default simulator replays historical one-minute I-BLEND meter readings from an academic building. "
+            "You can add a clearly marked synthetic what-if overlay, upload another I-BLEND building CSV, or switch to generated demo data."
         )
-
-    # 8. Simulation Status
-    if any(w in p for w in ["sim", "live", "wave", "oscilloscope", "fault"]):
-        if "sim_history" in st.session_state:
-            latest = st.session_state.sim_history.iloc[-1]
-            return f"**🔴 Live Simulation ({st.session_state.sim_zone}):** Currently drawing **{latest['Live_Actual_kWh']} kWh** vs **{latest['Predicted_Baseline_kWh']} kWh** expected. Status: **{latest['Status']}**."
-        return "Open **Tab 3 (Live Oscilloscope Telemetry)** and toggle **Stream Live Wave** ON to test real-time fault injection!"
-
-    # Default smart response
+    if any(word in p for word in ("cost", "money", "rupee", "tariff", "carbon", "co2", "waste")):
+        return (
+            f"The displayed cost and CO2 values are illustrative calculations over synthetic demo residuals "
+            f"(₹{TARIFF_INR_PER_KWH:g}/kWh and {CO2_KG_PER_KWH:g} kg CO2/kWh). "
+            "They are not verified savings, billed costs, or audited emissions."
+        )
+    if any(zone.lower().replace("_", " ") in p for zone in df["zone"].dropna().unique()):
+        return f"{zones} are labels in the synthetic campus demonstration. They are not readings from RVCE buildings."
     return (
-        f"I'm tracking **{total_events} anomalies** totaling **₹{total_cost_inr:,.2f} INR** in waste across 4 zones. "
-        f"Try asking me:\n• *'Brief me on the project'*\n• *'Which zone wastes the most money?'*\n• *'What is the LSTM model accuracy?'*"
+        "GridWise combines a live public national-grid context panel with a synthetic campus forecasting and "
+        "anomaly scenario. The campus portion is not connected to physical meters."
     )
 
 # ---------------------------------------------------------
@@ -241,7 +194,7 @@ with st.popover("💬"):
     
     if "messages" not in st.session_state:
         st.session_state.messages = [
-            {"role": "assistant", "content": "Hello! Ask me for a **project briefing**, **zone rankings**, **financial waste**, or **model accuracy**."}
+            {"role": "assistant", "content": "Hello! Ask about the **live India grid feed**, **historical I-BLEND uploads**, **synthetic scenario**, or **data limitations**."}
         ]
 
     chat_container = st.container(height=320)
@@ -260,12 +213,12 @@ with st.popover("💬"):
         st.rerun()
 
 # ---------------------------------------------------------
-# Sidebar Controls & Live System Status
+# Sidebar Controls & Data Status
 # ---------------------------------------------------------
 st.sidebar.markdown("""
-<div style="background-color: #0E1117; padding: 12px; border-radius: 8px; border-left: 5px solid #00FF66; margin-bottom: 20px;">
-    <p style="margin:0; font-weight:bold; color:#00FF66; font-size: 14px;">🟢 SYSTEM STATUS: ONLINE</p>
-    <p style="margin:0; font-size:11px; color:#A0A0A0;">LSTM Inference Engine Active | High-Freq Stream</p>
+<div style="background-color: #0E1117; padding: 12px; border-radius: 8px; border-left: 5px solid #F5B942; margin-bottom: 20px;">
+    <p style="margin:0; font-weight:bold; color:#F5B942; font-size: 14px;">DEMO MODE</p>
+    <p style="margin:0; font-size:11px; color:#A0A0A0;">Campus series: synthetic | India grid context: public live feed</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -288,8 +241,10 @@ filtered_df = df[
 # ---------------------------------------------------------
 # Dashboard Header & Top Metric Cards
 # ---------------------------------------------------------
-st.title("⚡ GridWise: Energy Anomaly & Forecasting Dashboard")
-st.markdown("Real-time consumption analytics, predictive baseline monitoring, and AI-driven wastage explanations.")
+st.title("⚡ GridWise: Campus Energy Analytics")
+st.markdown("Live India-grid context, historical measured campus-data replay, and synthetic demo analytics.")
+render_grid_context()
+st.info("The dashboard charts and candidate alerts use synthetic demo data. The simulator defaults to real historical I-BLEND meter readings. No RVCE meter or equipment is connected.")
 
 col1, col2, col3, col4 = st.columns(4)
 total_actual = filtered_df["actual_kwh"].sum()
@@ -298,10 +253,10 @@ anomalies_count = filtered_df["flagged_anomaly"].sum()
 total_waste_kwh = filtered_df[filtered_df["flagged_anomaly"] == 1]["residual_error"].sum()
 est_cost_waste_inr = round(total_waste_kwh * TARIFF_INR_PER_KWH, 2)
 
-col1.metric("Total Consumption", f"{total_actual:,.1f} kWh")
-col2.metric("Forecasted Baseline", f"{total_pred:,.1f} kWh")
-col3.metric("Flagged Anomalies", f"{anomalies_count} Events", delta=f"{anomalies_count}", delta_color="inverse")
-col4.metric("Est. Financial Waste", f"₹{est_cost_waste_inr:,.2f}", delta=f"+{total_waste_kwh:.1f} kWh", delta_color="inverse")
+col1.metric("Synthetic demo consumption", f"{total_actual:,.1f} kWh")
+col2.metric("Saved demo forecast", f"{total_pred:,.1f} kWh")
+col3.metric("Candidate alerts · demo", f"{anomalies_count} Events")
+col4.metric("Illustrative cost · demo", f"₹{est_cost_waste_inr:,.2f}", delta=f"{total_waste_kwh:.1f} kWh residual", delta_color="inverse")
 
 st.divider()
 
@@ -309,19 +264,20 @@ st.divider()
 # Tab Navigation
 # ---------------------------------------------------------
 tab1, tab2, tab3 = st.tabs([
-    "📈 Historical Analytics", 
+    "📈 Campus demo analytics", 
     "🚨 AI Diagnostic Reports", 
-    "🔴 Live Oscilloscope Telemetry (Simulation)"
+    "🧪 Scenario simulator"
 ])
 
 # --- TAB 1 ---
 with tab1:
-    st.subheader(f"Hourly Load Forecast vs. Actual Usage — {selected_zone}")
+    st.subheader(f"Synthetic hourly series · {selected_zone}")
+    st.caption("Actual and forecast curves here come from the repository's synthetic demo dataset. They are not RVCE meter data.")
     chart_data = filtered_df[["timestamp", "actual_kwh", "predicted_kwh"]].set_index("timestamp")
     st.line_chart(chart_data)
     
     if anomalies_count > 0:
-        st.subheader("Flagged Wastage & Anomaly Log")
+        st.subheader("Candidate deviations in the synthetic demo")
         anomalies_df = filtered_df[filtered_df["flagged_anomaly"] == 1][["timestamp", "actual_kwh", "predicted_kwh", "residual_error", "anomaly_type"]].copy()
         anomalies_df["cost_waste_inr"] = (anomalies_df["residual_error"] * TARIFF_INR_PER_KWH).round(2)
         st.dataframe(anomalies_df, width="stretch")
@@ -336,186 +292,143 @@ with tab1:
 
     st.markdown("---")
     with st.expander("📊 Campus-Wide Zone Comparative Analysis"):
-        st.markdown("Side-by-side consumption vs. detected wastage comparison across all zones.")
+        st.markdown("Compare synthetic demo consumption and candidate residuals across the four example zones.")
         zone_summary = df.groupby("zone").agg(
             Total_kWh=("actual_kwh", "sum"),
             Anomalies=("flagged_anomaly", "sum")
         ).reset_index()
         zone_wastage = df[df["flagged_anomaly"] == 1].groupby("zone")["residual_error"].sum().reset_index()
-        zone_wastage.columns = ["zone", "Wastage_kWh"]
+        zone_wastage.columns = ["zone", "Residual_kWh_demo"]
         zone_summary = pd.merge(zone_summary, zone_wastage, on="zone", how="left").fillna(0)
-        st.bar_chart(zone_summary.set_index("zone")[["Total_kWh", "Wastage_kWh"]])
+        st.bar_chart(zone_summary.set_index("zone")[["Total_kWh", "Residual_kWh_demo"]])
 
 # --- TAB 2 ---
 with tab2:
-    st.subheader("🚨 Automated AI Diagnostic Feed")
+    st.subheader("Synthetic candidate alert review")
     anomalies_only = filtered_df[filtered_df["flagged_anomaly"] == 1]
     
     if len(anomalies_only) == 0:
-        st.success("No critical energy anomalies detected in the selected timeframe.")
+        st.success("No candidate deviations are flagged in the selected synthetic sample.")
     else:
         for idx, row in anomalies_only.head(5).iterrows():
             waste = row['residual_error']
             cost_inr = round(waste * TARIFF_INR_PER_KWH, 2)
-            with st.expander(f"⚠️ Alert: {row['zone']} at {row['timestamp']} | Waste: +{waste} kWh (₹{cost_inr})"):
+            with st.expander(f"⚠️ Candidate deviation: {row['zone']} at {row['timestamp']} | Residual: +{waste} kWh"):
                 st.markdown(f"**Actual Load:** `{row['actual_kwh']} kWh` | **Expected Forecast:** `{row['predicted_kwh']} kWh`")
-                st.error(f"**Diagnosis:** Unscheduled excessive draw in `{row['zone']}`. Load is running `{round((row['residual_error']/max(row['predicted_kwh'], 1))*100, 1)}%` above expected baseline.")
-                st.warning(f"**Financial Impact:** Loss of **₹{cost_inr} INR** (+{waste} kWh unbudgeted draw).")
-                st.info(f"**Recommended Action:** Dispatch facility manager or trigger automated BMS shutoff for high-power HVAC/appliances in {row['zone']}.")
+                st.warning(f"**Candidate deviation:** The demo reading is `{round((row['residual_error']/max(row['predicted_kwh'], 1))*100, 1)}%` above its saved baseline. The data does not establish the cause.")
+                st.info(f"**Illustrative estimate:** ₹{cost_inr} at the demo tariff for a {waste} kWh residual. This is not a verified loss or saving.")
+                st.caption("Review occupancy, schedules, equipment and meter quality before interpreting an alert. This prototype sends no BMS command.")
 
-# --- TAB 3: SLITHERING WAVE LIVE SIMULATION ---
+# --- TAB 3: REAL-METER REPLAY WITH SIMULATED SCENARIO OVERLAY ---
 with tab3:
-    st.subheader(f"🔴 Real-Time Oscilloscope Telemetry — {selected_zone}")
-    
-    if "sim_zone" not in st.session_state or st.session_state.sim_zone != selected_zone:
-        st.session_state.sim_zone = selected_zone
-        base_val = float(df[df["zone"] == selected_zone]["predicted_kwh"].mean())
-        now = datetime.now().replace(second=0, microsecond=0)
-        
-        timestamps = [now - timedelta(minutes=5 * (40 - i)) for i in range(40)]
-        t_vals = np.linspace(0, 4 * np.pi, 40)
-        baselines = (base_val + 6.0 * np.sin(t_vals)).round(2)
-        actuals = (baselines + 1.5 * np.cos(t_vals * 1.7)).round(2)
-        
-        st.session_state.sim_history = pd.DataFrame({
-            "Timestamp": timestamps,
-            "Predicted_Baseline_kWh": baselines,
-            "Live_Actual_kWh": actuals,
-            "Status": ["✅ Normal"] * 40,
-            "Excess_kWh": [0.0] * 40,
-            "Waste_Cost_INR": [0.0] * 40
-        })
-        st.session_state.wave_tick = 40
-        st.session_state.active_fault_kw = 0.0
-        st.session_state.current_ramp_kw = 0.0
-        st.session_state.active_fault_name = "None"
-
-    ctrl_col1, ctrl_col2, ctrl_col3 = st.columns([1.2, 1.8, 1])
-    
-    with ctrl_col1:
-        auto_stream = st.toggle("🐍 Stream Live Wave (Slither Mode)", value=False, help="Toggle ON to start continuous slithering wave")
-        step_btn = st.button("⏭️ Step +1 Tick", use_container_width=True)
-
-    with ctrl_col2:
-        fault_type = st.selectbox(
-            "Select Anomaly Scenario to Inject",
-            ["None (Normal Operation)", "❄️ Overnight HVAC Left On (+35 kWh)", "⚡ Lab/Equipment Short Surge (+55 kWh)", "🔥 Severe Chiller Malfunction (+85 kWh)"]
-        )
-        
-        b1, b2 = st.columns(2)
-        with b1:
-            if st.button("🚨 Trigger Fault", use_container_width=True, type="primary"):
-                if "HVAC" in fault_type:
-                    st.session_state.active_fault_kw = 35.0
-                    st.session_state.active_fault_name = "Overnight HVAC Surge"
-                elif "Lab" in fault_type:
-                    st.session_state.active_fault_kw = 55.0
-                    st.session_state.active_fault_name = "Equipment Surge"
-                elif "Chiller" in fault_type:
-                    st.session_state.active_fault_kw = 85.0
-                    st.session_state.active_fault_name = "Chiller Malfunction"
-                else:
-                    st.session_state.active_fault_kw = 0.0
-                    st.session_state.active_fault_name = "None"
-        with b2:
-            if st.button("🛡️ BMS Auto-Shutoff (Fix)", use_container_width=True):
-                st.session_state.active_fault_kw = 0.0
-                st.session_state.active_fault_name = "None"
-                st.toast(f"BMS Shutoff signal sent to {selected_zone}!", icon="🛡️")
-
-    with ctrl_col3:
-        st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("🔄 Reset Wave", use_container_width=True):
-            del st.session_state.sim_history
-            st.rerun()
-
-    if auto_stream or step_btn:
-        base_val = float(df[df["zone"] == selected_zone]["predicted_kwh"].mean())
-        t = st.session_state.wave_tick * 0.35
-        
-        target = st.session_state.active_fault_kw
-        curr = st.session_state.current_ramp_kw
-        st.session_state.current_ramp_kw = curr + (target - curr) * 0.45
-        
-        baseline = round(base_val + 6.0 * np.sin(t) + 2.0 * np.cos(t * 0.5), 2)
-        ripple = 1.8 * np.sin(t * 2.3) + np.random.uniform(-0.6, 0.6)
-        actual_load = round(max(1.0, baseline + ripple + st.session_state.current_ramp_kw), 2)
-        residual = round(actual_load - baseline, 2)
-        
-        next_time = st.session_state.sim_history["Timestamp"].iloc[-1] + timedelta(minutes=5)
-        
-        if residual > 12.0:
-            status = f"🚨 {st.session_state.active_fault_name}"
-            excess = residual
-            waste_cost = round(excess * TARIFF_INR_PER_KWH, 2)
-        else:
-            status = "✅ Normal"
-            excess = 0.0
-            waste_cost = 0.0
-
-        new_row = pd.DataFrame({
-            "Timestamp": [next_time],
-            "Predicted_Baseline_kWh": [baseline],
-            "Live_Actual_kWh": [actual_load],
-            "Status": [status],
-            "Excess_kWh": [excess],
-            "Waste_Cost_INR": [waste_cost]
-        })
-
-        st.session_state.sim_history = pd.concat([st.session_state.sim_history, new_row], ignore_index=True).iloc[1:]
-        st.session_state.wave_tick += 1
-
-    sim_df = st.session_state.sim_history
-    latest = sim_df.iloc[-1]
-    total_sim_waste_kwh = sim_df["Excess_kWh"].sum()
-    total_sim_cost_inr = sim_df["Waste_Cost_INR"].sum()
-    total_sim_co2 = round(total_sim_waste_kwh * CO2_KG_PER_KWH, 2)
-
-    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-    kpi1.metric("Current Live Draw", f"{latest['Live_Actual_kWh']} kWh", delta=f"{round(latest['Live_Actual_kWh'] - latest['Predicted_Baseline_kWh'], 2)} kWh vs Base", delta_color="inverse")
-    kpi2.metric("Window Unbudgeted Waste", f"{total_sim_waste_kwh:.1f} kWh")
-    kpi3.metric("Window Financial Loss", f"₹{total_sim_cost_inr:,.2f}")
-    kpi4.metric("Excess Carbon Footprint", f"{total_sim_co2} kg CO₂")
-
-    if "Normal" not in latest["Status"]:
-        st.error(
-            f"**ACTIVE ANOMALY DETECTED IN {selected_zone.upper()}:** {latest['Status']} | "
-            f"Drawing **{latest['Live_Actual_kWh']} kWh** (Expected: {latest['Predicted_Baseline_kWh']} kWh) | "
-            f"Burning **₹{latest['Waste_Cost_INR']:,.2f}/hr**."
-        )
-    else:
-        st.success(f"**GRID HEALTH OPTIMAL ({selected_zone}):** Smart meter wave tracking smoothly within predicted tolerance.")
-
-    melted_df = sim_df.melt(
-        id_vars=["Timestamp"],
-        value_vars=["Predicted_Baseline_kWh", "Live_Actual_kWh"],
-        var_name="Metric",
-        value_name="kWh"
+    st.subheader("Meter replay and what-if simulator")
+    st.caption("The default run replays a real historical I-BLEND building meter. Simulated faults appear only as overlays on the measured series.")
+    replay_mode = st.radio(
+        "Simulation input",
+        ["Real I-BLEND sample", "Upload I-BLEND building CSV", "Synthetic campus demo"],
+        horizontal=True,
+        key="simulation_input_mode",
     )
 
-    smooth_chart = alt.Chart(melted_df).mark_line(
-        interpolate="monotone",
-        strokeWidth=3
-    ).encode(
-        x=alt.X("Timestamp:T", title="Live Telemetry Time", axis=alt.Axis(format="%H:%M")),
-        y=alt.Y("kWh:Q", title="Power Load (kWh)", scale=alt.Scale(zero=False)),
-        color=alt.Color(
-            "Metric:N",
-            scale=alt.Scale(
-                domain=["Predicted_Baseline_kWh", "Live_Actual_kWh"],
-                range=["#0080FF", "#FF4B4B"]
-            ),
-            legend=alt.Legend(orient="bottom", title=None)
-        )
-    ).properties(height=360)
+    source_data = None
+    source_id = None
+    if replay_mode == "Synthetic campus demo":
+        source_data = filtered_df[["timestamp", "actual_kwh", "predicted_kwh"]].sort_values("timestamp").reset_index(drop=True)
+        if source_data.empty:
+            st.warning("No synthetic records fall within the selected date range.")
+            source_data = None
+        else:
+            source_data = source_data.rename(columns={"actual_kwh": "measured", "predicted_kwh": "baseline"})
+            source_data["unit"] = "kWh per hour"
+            source_id = f"synthetic:{selected_zone}:{len(source_data)}"
+            origin_label = "Synthetic campus demo"
+    elif replay_mode == "Real I-BLEND sample":
+        try:
+            with open("sample_iblend_academic.csv", "rb") as sample_file:
+                source_data = read_iblend_csv(sample_file.read())
+            origin_label = "Historical I-BLEND Academic building meter"
+            source_id = "iblend-academic-sample"
+        except Exception as exc:
+            st.error(f"Could not load the bundled I-BLEND sample: {exc}")
+    else:
+        uploaded_meter = st.file_uploader("Upload one I-BLEND building energy CSV", type=["csv"], key="sim_iblend_upload")
+        if uploaded_meter is None:
+            st.info("Choose a single-building I-BLEND CSV to start the real-meter replay. The bundled sample remains available in the first option.")
+        else:
+            try:
+                source_data = read_iblend_csv(uploaded_meter.getvalue())
+                source_id = f"upload:{uploaded_meter.name}:{len(source_data)}"
+                origin_label = f"Uploaded I-BLEND file: {uploaded_meter.name}"
+            except Exception as exc:
+                st.error(f"Could not read this file as an I-BLEND energy CSV: {exc}")
 
-    st.altair_chart(smooth_chart, use_container_width=True)
+    if source_data is not None:
+        if replay_mode != "Synthetic campus demo":
+            source_data = source_data[["timestamp", "power_kw"]].rename(columns={"power_kw": "measured"})
+            source_data["baseline"] = source_data["measured"].rolling(15, min_periods=1).median().shift(1)
+            source_data["baseline"] = source_data["baseline"].fillna(source_data["measured"])
+        if "replay_source_id" not in st.session_state or st.session_state.replay_source_id != source_id:
+            st.session_state.replay_source_id = source_id
+            st.session_state.replay_index = min(59, len(source_data) - 1)
 
-    with st.expander("📋 View Live Telemetry Packet Log", expanded=False):
-        display_df = sim_df.iloc[::-1].copy()
-        display_df["Timestamp"] = display_df["Timestamp"].dt.strftime("%Y-%m-%d %H:%M")
-        st.dataframe(display_df, width="stretch")
+        if replay_mode == "Synthetic campus demo":
+            st.caption("Synthetic source: generated campus hourly values. Use this mode to compare an artificial fault with the saved demo baseline.")
+            fault_options = {"No overlay": 0.0, "+10 kWh per hour": 10.0, "+25 kWh per hour": 25.0, "+50 kWh per hour": 50.0}
+        else:
+            st.caption(f"Measured source: {origin_label}. {len(source_data):,} records at one-minute intervals, {source_data['timestamp'].min():%d %b %Y} to {source_data['timestamp'].max():%d %b %Y} (Asia/Kolkata).")
+            st.markdown("[I-BLEND official dataset record (CC0)](https://doi.org/10.6084/m9.figshare.6007637.v1)")
+            fault_options = {"No simulated fault": 0.0, "Add +5 kW scenario": 5.0, "Add +15 kW scenario": 15.0, "Add +30 kW scenario": 30.0}
 
-    if auto_stream:
-        time.sleep(0.35)
-        st.rerun()
+        chosen_fault = st.selectbox("What-if fault overlay", list(fault_options), key=f"simulation_fault_select_{source_id}")
+        fault_value = fault_options[chosen_fault]
+        button_col, auto_col, reset_col = st.columns([1.2, 1, 1])
+        with button_col:
+            step_now = st.button("⏭ Step one recorded interval", use_container_width=True)
+        with auto_col:
+            auto_replay = st.toggle("▶ Auto replay", value=False)
+        with reset_col:
+            reset_replay = st.button("↺ Restart replay", use_container_width=True)
+
+        if reset_replay:
+            st.session_state.replay_index = min(59, len(source_data) - 1)
+        elif (step_now or auto_replay) and st.session_state.replay_index < len(source_data) - 1:
+            st.session_state.replay_index += 1
+
+        idx = st.session_state.replay_index
+        current = source_data.iloc[idx]
+        measured_value = float(current["measured"])
+        baseline_value = float(current["baseline"])
+        scenario_value = measured_value + fault_value
+        timestamp = current["timestamp"]
+        unit = "kWh" if replay_mode == "Synthetic campus demo" else "kW"
+        measurement_name = "Synthetic hourly value" if replay_mode == "Synthetic campus demo" else "Measured meter power"
+        status_limit = max(5.0, abs(baseline_value) * 0.15) if replay_mode == "Synthetic campus demo" else max(2.0, abs(baseline_value) * 0.15)
+        chart_window = source_data.iloc[max(0, idx - 119):idx + 1].copy()
+        chart_window["What-if scenario"] = chart_window["measured"] + fault_value
+        chart_window = chart_window.set_index("timestamp")[["measured", "baseline", "What-if scenario"]]
+        if replay_mode == "Synthetic campus demo":
+            chart_window = chart_window.rename(columns={"measured": "Synthetic demo (kWh/hour)", "baseline": "Saved demo baseline (kWh/hour)"})
+        else:
+            chart_window = chart_window.rename(columns={"measured": "Measured I-BLEND power (kW)", "baseline": "15-interval rolling median (kW)"})
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric(measurement_name, f"{measured_value:,.2f} {unit}", help="Value read from the selected source record.")
+        k2.metric("Rolling reference", f"{baseline_value:,.2f} {unit}")
+        k3.metric("Simulated overlay", f"+{fault_value:,.1f} {unit}")
+        k4.metric("What-if value", f"{scenario_value:,.2f} {unit}", delta=f"{scenario_value - baseline_value:+.2f} vs reference", delta_color="inverse")
+
+        candidate = scenario_value > baseline_value + status_limit
+        if candidate:
+            st.warning(f"What-if scenario exceeds the demonstration threshold at {timestamp:%d %b %Y, %H:%M IST}. This is a simulated overlay, not a verified fault.")
+        else:
+            st.success(f"Replay at {timestamp:%d %b %Y, %H:%M IST}. The selected scenario is within the demonstration threshold.")
+
+        st.line_chart(chart_window, height=360)
+        if replay_mode == "Synthetic campus demo":
+            st.caption("The source and injected fault are synthetic demonstration values. No meter, equipment, or BMS is connected.")
+        else:
+            st.caption("The meter trace and rolling reference come from recorded I-BLEND readings. Only the what-if fault overlay is synthetic. The replay is historical, not live, and sends no commands to equipment.")
+        st.progress(idx / max(1, len(source_data) - 1), text=f"Recorded interval {idx + 1:,} of {len(source_data):,}")
+        if auto_replay and idx < len(source_data) - 1:
+            time.sleep(0.5)
+            st.rerun()

@@ -1,0 +1,3 @@
+# Install these alongside requirements.txt only when you run model_train.py.
+torch
+scikit-learn
