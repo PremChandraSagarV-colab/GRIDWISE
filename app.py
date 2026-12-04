@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 import requests
 import time
-from grid_data import get_live_grid_data, NPP_DASHBOARD_URL, read_iblend_csv
+from grid_data import get_live_grid_data, get_live_karnataka_demand, NPP_DASHBOARD_URL, read_iblend_csv
 
 st.set_page_config(
     page_title="GridWise - Intelligent Energy Management",
@@ -25,16 +25,46 @@ def load_data():
 
 df = load_data()
 
+@st.cache_data
+def load_iblend_sample():
+    with open("sample_iblend_academic.csv", "rb") as sample_file:
+        return read_iblend_csv(sample_file.read())
+
+iblend_sample = load_iblend_sample()
+
 @st.cache_data(ttl=120, show_spinner=False)
 def cached_grid_data():
     return get_live_grid_data()
 
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_karnataka_demand():
+    return get_live_karnataka_demand()
+
 
 def render_grid_context():
-    st.subheader("India grid context · live public feed")
-    st.caption("National Power Portal readings are all-India demand and generation in MW. They are not RVCE or building-meter readings.")
-    if st.button("↻ Refresh India grid feed"):
+    st.subheader("Live Karnataka grid context · measured state demand")
+    if st.button("↻ Refresh public grid feeds"):
         cached_grid_data.clear()
+        cached_karnataka_demand.clear()
+    try:
+        state_demand = cached_karnataka_demand()
+        latest_state = state_demand.iloc[-1]
+        state_age = max(0, int((pd.Timestamp.now(tz="Asia/Kolkata") - latest_state["timestamp"]).total_seconds() // 60))
+        live_col, state_age_col, source_col = st.columns(3)
+        live_col.metric("Karnataka demand", f"{latest_state['demand_mw']:,.0f} MW")
+        state_age_col.metric("Latest measured block", f"{latest_state['timestamp']:%H:%M IST}", help=f"Block timestamp: {latest_state['timestamp']:%d %b %Y, %H:%M IST}")
+        source_col.metric("Upstream source", str(latest_state["source"]).replace("_", " ").title())
+        if state_age > 60:
+            st.warning(f"The latest measured Karnataka block is {state_age} minutes old. It may be delayed.")
+        state_view = state_demand.tail(96).set_index("timestamp")[["demand_mw"]].rename(columns={"demand_mw": "Measured demand (MW)"})
+        st.line_chart(state_view, height=230)
+        st.caption("15-minute measured Karnataka state-grid values. Estimated or missing blocks are excluded. This is not one building's meter reading.")
+        st.markdown("Source: [India Energy Atlas · Karnataka demand ledger](https://api.energymap.in/api/v1/states/karnataka/demand-15min?hours=24) · [method and source labels](https://www.energymap.in/developer/endpoints/grid)")
+    except Exception:
+        st.info("The measured Karnataka feed is temporarily unavailable. The historical I-BLEND meter replay remains available.")
+
+    st.subheader("All-India generation mix · National Power Portal")
+    st.caption("This is a separate national context feed in MW; it does not drive the building-meter replay.")
     try:
         demand, generation = cached_grid_data()
     except Exception:
@@ -239,24 +269,22 @@ filtered_df = df[
 ]
 
 # ---------------------------------------------------------
-# Dashboard Header & Top Metric Cards
+# Real-data-first dashboard header
 # ---------------------------------------------------------
-st.title("⚡ GridWise: Campus Energy Analytics")
-st.markdown("Live India-grid context, historical measured campus-data replay, and synthetic demo analytics.")
+st.title("⚡ GridWise: Real Meter Replay")
+st.markdown("Explore recorded building-meter readings, add a clearly marked what-if scenario, and compare them with live all-India grid context.")
 render_grid_context()
-st.info("The dashboard charts and candidate alerts use synthetic demo data. The simulator defaults to real historical I-BLEND meter readings. No RVCE meter or equipment is connected.")
+st.info("Building readings are real historical I-BLEND measurements from IIIT-Delhi, recorded on 10 Aug 2013. They are not live RVCE readings. The optional what-if fault is simulated; no meter or equipment is connected.")
 
-col1, col2, col3, col4 = st.columns(4)
-total_actual = filtered_df["actual_kwh"].sum()
-total_pred = filtered_df["predicted_kwh"].sum()
-anomalies_count = filtered_df["flagged_anomaly"].sum()
-total_waste_kwh = filtered_df[filtered_df["flagged_anomaly"] == 1]["residual_error"].sum()
-est_cost_waste_inr = round(total_waste_kwh * TARIFF_INR_PER_KWH, 2)
-
-col1.metric("Synthetic demo consumption", f"{total_actual:,.1f} kWh")
-col2.metric("Saved demo forecast", f"{total_pred:,.1f} kWh")
-col3.metric("Candidate alerts · demo", f"{anomalies_count} Events")
-col4.metric("Illustrative cost · demo", f"₹{est_cost_waste_inr:,.2f}", delta=f"{total_waste_kwh:.1f} kWh residual", delta_color="inverse")
+sample_mean = iblend_sample["power_kw"].mean()
+sample_peak = iblend_sample["power_kw"].max()
+sample_last = iblend_sample.iloc[-1]
+sample_cols = st.columns(4)
+sample_cols[0].metric("Recorded meter readings", f"{len(iblend_sample):,}")
+sample_cols[1].metric("Historical mean power", f"{sample_mean:.2f} kW")
+sample_cols[2].metric("Historical peak power", f"{sample_peak:.2f} kW")
+sample_cols[3].metric("Last recorded value", f"{sample_last['power_kw']:.2f} kW", help=f"{sample_last['timestamp']:%d %b %Y, %H:%M IST}; historical, not live")
+st.caption(f"Source: I-BLEND Academic building, {iblend_sample['timestamp'].min():%d %b %Y}–{iblend_sample['timestamp'].max():%d %b %Y} (Asia/Kolkata) · [official dataset record (CC0)](https://doi.org/10.6084/m9.figshare.6007637.v1)")
 
 st.divider()
 
@@ -264,13 +292,23 @@ st.divider()
 # Tab Navigation
 # ---------------------------------------------------------
 tab1, tab2, tab3 = st.tabs([
-    "📈 Campus demo analytics", 
-    "🚨 AI Diagnostic Reports", 
-    "🧪 Scenario simulator"
+    "⚡ Real meter replay",
+    "📈 Synthetic campus demo",
+    "🚨 Synthetic alert examples"
 ])
 
 # --- TAB 1 ---
-with tab1:
+with tab2:
+    total_actual = filtered_df["actual_kwh"].sum()
+    total_pred = filtered_df["predicted_kwh"].sum()
+    anomalies_count = filtered_df["flagged_anomaly"].sum()
+    total_waste_kwh = filtered_df[filtered_df["flagged_anomaly"] == 1]["residual_error"].sum()
+    est_cost_waste_inr = round(total_waste_kwh * TARIFF_INR_PER_KWH, 2)
+    demo_cols = st.columns(4)
+    demo_cols[0].metric("Synthetic demo consumption", f"{total_actual:,.1f} kWh")
+    demo_cols[1].metric("Saved demo forecast", f"{total_pred:,.1f} kWh")
+    demo_cols[2].metric("Candidate alerts · demo", f"{anomalies_count} Events")
+    demo_cols[3].metric("Illustrative cost · demo", f"₹{est_cost_waste_inr:,.2f}", delta=f"{total_waste_kwh:.1f} kWh residual", delta_color="inverse")
     st.subheader(f"Synthetic hourly series · {selected_zone}")
     st.caption("Actual and forecast curves here come from the repository's synthetic demo dataset. They are not RVCE meter data.")
     chart_data = filtered_df[["timestamp", "actual_kwh", "predicted_kwh"]].set_index("timestamp")
@@ -303,7 +341,7 @@ with tab1:
         st.bar_chart(zone_summary.set_index("zone")[["Total_kWh", "Residual_kWh_demo"]])
 
 # --- TAB 2 ---
-with tab2:
+with tab3:
     st.subheader("Synthetic candidate alert review")
     anomalies_only = filtered_df[filtered_df["flagged_anomaly"] == 1]
     
@@ -320,7 +358,7 @@ with tab2:
                 st.caption("Review occupancy, schedules, equipment and meter quality before interpreting an alert. This prototype sends no BMS command.")
 
 # --- TAB 3: REAL-METER REPLAY WITH SIMULATED SCENARIO OVERLAY ---
-with tab3:
+with tab1:
     st.subheader("Meter replay and what-if simulator")
     st.caption("The default run replays a real historical I-BLEND building meter. Simulated faults appear only as overlays on the measured series.")
     replay_mode = st.radio(
@@ -344,8 +382,7 @@ with tab3:
             origin_label = "Synthetic campus demo"
     elif replay_mode == "Real I-BLEND sample":
         try:
-            with open("sample_iblend_academic.csv", "rb") as sample_file:
-                source_data = read_iblend_csv(sample_file.read())
+            source_data = iblend_sample.copy()
             origin_label = "Historical I-BLEND Academic building meter"
             source_id = "iblend-academic-sample"
         except Exception as exc:

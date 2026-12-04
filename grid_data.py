@@ -9,6 +9,7 @@ NPP_BASE = "https://npp.gov.in/dashBoard"
 NPP_DASHBOARD_URL = f"{NPP_BASE}/gc-map-dashboard-meritchart"
 NPP_DEMAND_URL = f"{NPP_BASE}/demandmet1chartdata"
 NPP_GENERATION_URL = f"{NPP_BASE}/demandmet2chartdata"
+KARNATAKA_DEMAND_URL = "https://api.energymap.in/api/v1/states/karnataka/demand-15min?hours=24"
 
 
 def _read_feed(url: str) -> pd.DataFrame:
@@ -42,6 +43,33 @@ def get_live_grid_data() -> tuple[pd.DataFrame, pd.DataFrame]:
     if demand.empty or generation.empty:
         raise ValueError("The National Power Portal did not return current readings.")
     return demand, generation
+
+
+def get_live_karnataka_demand() -> pd.DataFrame:
+    """Return measured 15-minute Karnataka grid demand; never treat estimates as readings."""
+    response = requests.get(
+        KARNATAKA_DEMAND_URL,
+        headers={"User-Agent": "GridWise-EL-demo/1.0"},
+        timeout=12,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    blocks = payload.get("blocks", [])
+    frame = pd.DataFrame(blocks)
+    required = {"block_start_ist", "demand_mw", "kind", "source", "tier"}
+    if not required.issubset(frame.columns):
+        raise ValueError("The Karnataka grid feed returned an unexpected data format.")
+    frame["timestamp"] = pd.to_datetime(frame["block_start_ist"], errors="coerce")
+    frame["demand_mw"] = pd.to_numeric(frame["demand_mw"], errors="coerce")
+    # Estimated gaps are useful for analysis, but the live display says measured data only.
+    frame = frame[(frame["kind"] == "actual") & frame["timestamp"].notna()]
+    frame = frame.dropna(subset=["demand_mw"])
+    frame = frame[frame["demand_mw"] >= 0].sort_values("timestamp").reset_index(drop=True)
+    if frame.empty:
+        raise ValueError("No measured Karnataka grid readings are currently available.")
+    frame.attrs["generated_at"] = payload.get("generated_at")
+    frame.attrs["coverage"] = payload.get("summary", {}).get("actual_share")
+    return frame
 
 
 def read_iblend_csv(file_bytes: bytes) -> pd.DataFrame:
